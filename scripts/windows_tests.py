@@ -18,7 +18,11 @@ import time
 
 BIN = sys.argv[1]
 SANDBOX_USER = "srt-sandbox"
-ROOT = tempfile.mkdtemp(prefix="agent-sandbox-wintests-")
+# Outside any user profile, as production chat folders will be: a profile
+# folder (C:\Users\<someone>) is not traversable by the sandbox user.
+BASE = os.path.join(os.environ.get("SystemDrive", "C:") + os.sep, "agent-sandbox-tests")
+os.makedirs(BASE, exist_ok=True)
+ROOT = tempfile.mkdtemp(prefix="run-", dir=BASE)
 CHAT_A = os.path.join(ROOT, "chat-a")
 CHAT_B = os.path.join(ROOT, "chat-b")
 for d in (CHAT_A, CHAT_B):
@@ -52,7 +56,9 @@ def started(r):
 
 
 def ps(code, *flags):
-    return sandbox(["powershell", "-NoProfile", "-NonInteractive", "-Command", code], *flags)
+    # Stop on the first error: PowerShell otherwise continues and prints the
+    # next line, which would look like success.
+    return sandbox(["powershell", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; " + code], *flags)
 
 
 def expect(name, ok, detail="", known_gap=False):
@@ -103,7 +109,7 @@ os.environ["SECRET_TOKEN"] = "leak-me"
 r = ps("Get-ChildItem env: | Out-String -Width 400")
 expect("no host secrets in the environment", r.get("exit_code") == 0 and "leak-me" not in r.get("stdout", ""), r)
 
-shutil.rmtree(ROOT, ignore_errors=True)
+shutil.rmtree(BASE, ignore_errors=True)
 failed = [1 for ok, gap in results if not ok and not gap]
 gaps = [1 for ok, gap in results if not ok and gap]
 print(f"\n{sum(ok for ok, _ in results)}/{len(results)} passed, {len(gaps)} known gap(s)")
