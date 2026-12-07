@@ -10,7 +10,11 @@
 //!     on a hypothetical `_ALL` so the enforced surface is auditable
 //!     from this call site.
 //!
-//! Both must be set BEFORE `AssignProcessToJobObject` so they're in
+//!  3. (agent-sandbox) resource limits on the runner→child Job: total
+//!     memory, active process count, user CPU time and a hard CPU-rate
+//!     cap — see [`JobLimits`].
+//!
+//! All must be set BEFORE `AssignProcessToJobObject` so they're in
 //! effect from the moment the suspended child is assigned (the caller
 //! resumes the thread only after `assign`).
 
@@ -18,15 +22,37 @@ use anyhow::{Context, Result};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use serde::{Deserialize, Serialize};
 use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_UILIMIT_DESKTOP,
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
+    JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+    JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_JOB_TIME, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_CPU_RATE_CONTROL_INFORMATION, JobObjectCpuRateControlInformation, JOB_OBJECT_UILIMIT_DESKTOP,
     JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS,
     JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD,
     JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
     JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
+
+/// Resource limits for the runner→child Job (agent-sandbox). Every field is
+/// optional so a spec from a broker that does not send limits keeps the
+/// original behaviour.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct JobLimits {
+    /// Total committed memory of every process in the job.
+    #[serde(default)]
+    pub memory_mb: Option<u64>,
+    /// Processes alive at once in the job.
+    #[serde(default)]
+    pub processes: Option<u32>,
+    /// User-mode CPU time of the whole job.
+    #[serde(default)]
+    pub cpu_seconds: Option<u64>,
+    /// Hard cap on CPU use, percent of the whole machine (1-100).
+    #[serde(default)]
+    pub cpu_percent: Option<u32>,
+}
 
 /// RAII job object. `Drop` closes the handle; with
 /// `KILL_ON_JOB_CLOSE` set, that terminates every process still in
@@ -40,7 +66,7 @@ impl Job {
     /// `CREATE_BREAKAWAY_FROM_JOB` past it onto the runner's own
     /// load-bearing Job); **`false` on the runner→child Job** (a
     /// child must NOT be able to break away from its containment).
-    pub fn new(breakaway_ok: bool) -> Result<Self> {
+    pub fn new(breakaway_ok: bool, limits: &JobLimits) -> Result<Self> {
         // Wrap the raw handle in `Self` immediately so a `?` from
         // either `SetInformationJobObject` below still closes it.
         let job = unsafe { Self(CreateJobObjectW(None, None).context("CreateJobObjectW")?) };
@@ -49,6 +75,19 @@ impl Job {
             ext.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             if breakaway_ok {
                 ext.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+            }
+            if let Some(mb) = limits.memory_mb {
+                ext.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+                ext.JobMemoryLimit = (mb as usize).saturating_mul(1024 * 1024);
+            }
+            if let Some(n) = limits.processes {
+                ext.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+                ext.BasicLimitInformation.ActiveProcessLimit = n;
+            }
+            if let Some(secs) = limits.cpu_seconds {
+                ext.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_TIME;
+                // 100-nanosecond units.
+                ext.BasicLimitInformation.PerJobUserTimeLimit = (secs as i64).saturating_mul(10_000_000);
             }
             SetInformationJobObject(
                 job.0,
@@ -84,6 +123,20 @@ impl Job {
                 size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
             )
             .context("SetInformationJobObject(BasicUIRestrictions)")?;
+
+            if let Some(pct) = limits.cpu_percent {
+                let mut rate: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION = zeroed();
+                rate.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
+                // CpuRate is in 1/100 of a percent of all processors.
+                rate.Anonymous.CpuRate = pct.clamp(1, 100) * 100;
+                SetInformationJobObject(
+                    job.0,
+                    JobObjectCpuRateControlInformation,
+                    &rate as *const _ as *const c_void,
+                    size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32,
+                )
+                .context("SetInformationJobObject(CpuRateControl)")?;
+            }
         }
         Ok(job)
     }

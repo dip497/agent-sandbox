@@ -23,7 +23,7 @@ pub struct Options {
 pub const USAGE: &str = "  agent-sandbox exec --dir <folder> [--read <path>]... [--env KEY=VALUE]...
                     [--run-as <user>] [--memory-mb 1024] [--processes 64]
                     [--cpu-seconds 120] [--cpu-percent 100] [--timeout-seconds 120]
-                    [--max-file-mb 100] [--backend landlock|bubblewrap] [--bwrap <path>]
+                    [--max-file-mb 100] [--backend landlock|bubblewrap|srt-win] [--bwrap <path>]
                     -- <command> [args...]";
 
 impl Options {
@@ -72,8 +72,8 @@ impl Options {
                 "--timeout-seconds" => o.timeout_seconds = number(flag, value)?,
                 "--max-file-mb" => o.max_file_mb = number(flag, value)?,
                 "--backend" => match value.as_str() {
-                    "landlock" | "bubblewrap" => o.backend = Some(value.clone()),
-                    _ => return Err("--backend takes landlock or bubblewrap".into()),
+                    "landlock" | "bubblewrap" | "srt-win" => o.backend = Some(value.clone()),
+                    _ => return Err("--backend takes landlock, bubblewrap or srt-win".into()),
                 },
                 "--bwrap" => o.bwrap = Some(PathBuf::from(value)),
                 _ => return Err(format!("unknown option {flag}")),
@@ -94,6 +94,7 @@ impl Options {
 
     /// The same options as arguments, for the inner process started inside the
     /// resource scope.
+    #[cfg(target_os = "linux")]
     pub fn to_args(&self) -> Vec<String> {
         let mut a = vec!["--dir".to_string(), self.dir.display().to_string()];
         for r in &self.reads {

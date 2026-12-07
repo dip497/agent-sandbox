@@ -10,7 +10,7 @@
 //! the command.
 
 use super::landlock::{self, Ruleset};
-use super::options::Options;
+use crate::options::Options;
 use super::seccomp;
 use std::ffi::CString;
 use std::io;

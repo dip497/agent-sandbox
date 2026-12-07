@@ -345,6 +345,19 @@ enum Cmd {
             requires = "write_restricted_token"
         )]
         write_root: Vec<String>,
+        /// (agent-sandbox) Cap on the total memory of the command and
+        /// everything it starts, in MiB (Job Object JobMemoryLimit).
+        #[arg(long = "memory-mb", value_name = "MIB")]
+        memory_mb: Option<u64>,
+        /// (agent-sandbox) Cap on processes alive at once in the job.
+        #[arg(long = "processes", value_name = "N")]
+        processes: Option<u32>,
+        /// (agent-sandbox) Cap on the job's total user CPU time.
+        #[arg(long = "cpu-seconds", value_name = "SECONDS")]
+        cpu_seconds: Option<u64>,
+        /// (agent-sandbox) Hard cap on CPU use, percent of the machine.
+        #[arg(long = "cpu-percent", value_name = "PERCENT", value_parser = clap::value_parser!(u32).range(1..=100))]
+        cpu_percent: Option<u32>,
         /// Target executable followed by its arguments. Use `--`
         /// to terminate srt-win's own option parsing.
         #[arg(
@@ -1906,6 +1919,7 @@ fn run(cli: Cli, args: &[OsString]) -> anyhow::Result<()> {
                     env_overlay: Vec::new(),
                     write_restricted_token: true,
                     capability_sids,
+                    limits: Default::default(),
                 })
             } else {
                 runner::RunnerCmd::ProbeEgress {
@@ -2823,6 +2837,10 @@ fn run(cli: Cli, args: &[OsString]) -> anyhow::Result<()> {
             quiet,
             write_restricted_token,
             write_root,
+            memory_mb,
+            processes,
+            cpu_seconds,
+            cpu_percent,
             target,
         } => {
             use srt_win::install;
@@ -3037,6 +3055,7 @@ fn run(cli: Cli, args: &[OsString]) -> anyhow::Result<()> {
                     env_overlay,
                     write_restricted_token,
                     capability_sids,
+                    limits: srt_win::job::JobLimits { memory_mb, processes, cpu_seconds, cpu_percent },
                 }),
                 quiet,
                 session.as_ref().map(|h| h.raw()),

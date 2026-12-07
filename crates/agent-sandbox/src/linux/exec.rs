@@ -4,16 +4,12 @@
 //! result as JSON.
 
 use super::check::{Backend, Report};
-use super::options::Options;
+use crate::options::Options;
 use crate::json::Value;
-use std::io::Read;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const OUTPUT_HEAD_BYTES: usize = 20_000;
-const OUTPUT_TAIL_BYTES: usize = 10_000;
-const OUTPUT_READ_LIMIT: usize = 8 * 1024 * 1024;
 const POLL: Duration = Duration::from_millis(20);
 
 pub fn run(o: &Options) -> Result<Value, String> {
@@ -45,8 +41,8 @@ pub fn run(o: &Options) -> Result<Value, String> {
 
     let started = Instant::now();
     let mut child = cmd.spawn().map_err(|e| format!("could not start systemd-run: {e}"))?;
-    let out_reader = spawn_capture(child.stdout.take());
-    let err_reader = spawn_capture(child.stderr.take());
+    let out_reader = crate::output::spawn_capture(child.stdout.take());
+    let err_reader = crate::output::spawn_capture(child.stderr.take());
 
     let deadline = started + Duration::from_secs(o.timeout_seconds);
     let mut timed_out = false;
@@ -165,39 +161,9 @@ fn kill_scope(unit: &str, user_manager: bool) {
         .status();
 }
 
-fn spawn_capture<R: Read + Send + 'static>(source: Option<R>) -> thread::JoinHandle<(String, bool)> {
-    thread::spawn(move || {
-        let mut all = Vec::new();
-        if let Some(mut r) = source {
-            let mut buf = [0u8; 8192];
-            loop {
-                match r.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) if all.len() < OUTPUT_READ_LIMIT => all.extend_from_slice(&buf[..n]),
-                    Ok(_) => {}
-                }
-            }
-        }
-        keep_head_and_tail(&all)
-    })
-}
-
-pub fn keep_head_and_tail(bytes: &[u8]) -> (String, bool) {
-    if bytes.len() <= OUTPUT_HEAD_BYTES + OUTPUT_TAIL_BYTES {
-        return (String::from_utf8_lossy(bytes).into_owned(), false);
-    }
-    let cut = bytes.len() - OUTPUT_HEAD_BYTES - OUTPUT_TAIL_BYTES;
-    let text = format!(
-        "{}\n\n[… {cut} bytes of output cut …]\n\n{}",
-        String::from_utf8_lossy(&bytes[..OUTPUT_HEAD_BYTES]),
-        String::from_utf8_lossy(&bytes[bytes.len() - OUTPUT_TAIL_BYTES..])
-    );
-    (text, true)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::keep_head_and_tail;
+    use crate::output::keep_head_and_tail;
 
     #[test]
     fn long_output_keeps_start_and_end() {

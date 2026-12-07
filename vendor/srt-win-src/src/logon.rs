@@ -509,7 +509,7 @@ pub fn spawn_runner(
     // past the inherited [seclogon, broker] job stack onto the
     // runner's own Job, which requires every containing job to
     // allow it.
-    let job = Job::new(true).context("broker→runner job")?;
+    let job = Job::new(true, &crate::job::JobLimits::default()).context("broker→runner job")?;
 
     let mut si: STARTUPINFOW = unsafe { zeroed() };
     si.cb = size_of::<STARTUPINFOW>() as u32;

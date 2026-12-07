@@ -135,6 +135,7 @@ pub fn run_lockdown(
     env_overlay: &[(String, String)],
     write_restricted: bool,
     capability_sids: &[String],
+    limits: &crate::job::JobLimits,
 ) -> Result<u32> {
     // 1) Self-protect: rewrite this process's DACL so the child can't
     //    `OpenProcess` us. The child shares the runner's user SID, so
@@ -166,7 +167,7 @@ pub fn run_lockdown(
 
     // 3) Job. `breakaway_ok = false` — this is the load-bearing
     //    containment Job; the child must NOT be able to break away.
-    let job = Job::new(false).context("Job::new")?;
+    let job = Job::new(false, limits).context("Job::new")?;
 
     // `on_default` gates the fail-closed assertion; the breakaway
     // flag is gated separately on `IsProcessInJob(self)`. Computed

@@ -77,6 +77,9 @@ pub struct RunnerSpec {
     /// `write_restricted_token`.
     #[serde(default)]
     pub capability_sids: Vec<String>,
+    /// Resource limits for the child's Job (agent-sandbox).
+    #[serde(default)]
+    pub limits: crate::job::JobLimits,
 }
 
 /// Read a 4-byte little-endian length prefix followed by that many
@@ -137,6 +140,7 @@ pub fn run() -> Result<u32> {
                 &spec.env_overlay,
                 spec.write_restricted_token,
                 &spec.capability_sids,
+                &spec.limits,
             )
         }
         RunnerCmd::InstallCa { der } => {
@@ -173,6 +177,7 @@ mod tests {
             env_overlay: vec![("PATH".into(), r"C:\a;C:\b".into())],
             write_restricted_token: true,
             capability_sids: vec!["S-1-0-1936880739-1-2-3-4".into()],
+            limits: Default::default(),
         });
         let bytes = encode_cmd(&s).unwrap();
         assert_eq!(
