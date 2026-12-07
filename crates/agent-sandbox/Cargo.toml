@@ -1,0 +1,13 @@
+[package]
+name = "agent-sandbox"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Runs one command for an AI agent inside an OS-level sandbox: one folder, no network, RAM/CPU/process limits."
+
+[[bin]]
+name = "agent-sandbox"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
