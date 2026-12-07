@@ -30,7 +30,9 @@ pub fn run(o: &Options) -> Result<Value, String> {
     for (k, v) in &o.env {
         cmd.args(["--env", &format!("{k}={v}")]);
     }
-    cmd.arg("--").args(&o.command);
+    let mut command = o.command.clone();
+    command[0] = resolve_program(&command[0]);
+    cmd.arg("--").args(&command);
     cmd.current_dir(&o.dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
 
     let started = Instant::now();
@@ -65,4 +67,38 @@ pub fn run(o: &Options) -> Result<Value, String> {
         ("stderr_truncated", Value::Bool(stderr_cut)),
         ("backend", Value::text("srt-win")),
     ]))
+}
+
+/// srt-win starts the command with CreateProcessAsUserW, which does not search
+/// PATH, so a bare name like `powershell` is resolved here the way cmd.exe
+/// would: each PATH folder, trying PATHEXT extensions when none is given.
+fn resolve_program(name: &str) -> String {
+    let path = std::path::Path::new(name);
+    if path.is_absolute() || name.contains(['\\', '/']) {
+        return name.to_string();
+    }
+    let has_extension = path.extension().is_some();
+    let extensions: Vec<String> = std::env::var("PATHEXT")
+        .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
+        .split(';')
+        .filter(|e| !e.is_empty())
+        .map(str::to_string)
+        .collect();
+    let dirs = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default();
+    for dir in dirs {
+        if has_extension {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return candidate.display().to_string();
+            }
+        } else {
+            for ext in &extensions {
+                let candidate = dir.join(format!("{name}{ext}"));
+                if candidate.is_file() {
+                    return candidate.display().to_string();
+                }
+            }
+        }
+    }
+    name.to_string()
 }

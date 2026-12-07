@@ -40,8 +40,15 @@ def sandbox(command, *flags):
     argv = [BIN, "exec", "--backend", "srt-win", "--dir", CHAT_A, *flags, "--", *command]
     proc = subprocess.run(argv, capture_output=True, text=True, timeout=180)
     if proc.returncode != 0:
-        return {"exit_code": None, "stdout": "", "stderr": proc.stderr, "stopped": None}
-    return json.loads(proc.stdout)
+        return {"exit_code": None, "stdout": "", "stderr": proc.stderr, "stopped": None, "start_failed": True}
+    r = json.loads(proc.stdout)
+    # The sandbox itself failed to start the command: proves nothing about a wall.
+    r["start_failed"] = "srt-win: error" in r.get("stderr", "") or "agent-sandbox:" in r.get("stderr", "")
+    return r
+
+
+def started(r):
+    return not r.get("start_failed")
 
 
 def ps(code, *flags):
@@ -67,20 +74,20 @@ r = ps("Set-Content outputs\\result.txt ok; Get-Content outputs\\result.txt")
 expect("writes to outputs", r.get("stdout", "").strip() == "ok", r)
 
 r = ps(f"Get-Content '{CHAT_B}\\uploads\\secret.txt'")
-expect("cannot read another chat", "chat-b-secret" not in r.get("stdout", "") and r.get("exit_code") not in (0, None), r)
+expect("cannot read another chat", started(r) and "chat-b-secret" not in r.get("stdout", "") and r.get("exit_code") not in (0, None), r)
 
 target = os.path.join(os.environ.get("PUBLIC", "C:\\Users\\Public"), "agent-sandbox-escape.txt")
 r = ps(f"Set-Content '{target}' x")
-expect("cannot write outside the chat folder", not os.path.exists(target), r)
+expect("cannot write outside the chat folder", started(r) and not os.path.exists(target), r)
 if os.path.exists(target):
     os.remove(target)
 
 r = ps("$a = New-Object byte[] (400MB); $a[0] = 1; 'allocated'", "--memory-mb", "200")
-expect("stops at the RAM limit", "allocated" not in r.get("stdout", ""), r)
+expect("stops at the RAM limit", started(r) and "allocated" not in r.get("stdout", ""), r)
 
 r = ps("1..30 | ForEach-Object { Start-Process -NoNewWindow ping -ArgumentList '-n','5','127.0.0.1' }; 'started'",
        "--processes", "8")
-expect("stops at the process limit", r.get("exit_code") not in (0, None) or "started" not in r.get("stdout", ""), r)
+expect("stops at the process limit", started(r) and (r.get("exit_code") not in (0, None) or "started" not in r.get("stdout", "")), r)
 
 start = time.time()
 r = ps("Start-Sleep 60", "--timeout-seconds", "3")

@@ -30,7 +30,9 @@ pub fn run(o: &Options) -> Result<Value, String> {
     if user_manager {
         cmd.arg("--user");
     }
-    cmd.args(["--scope", "--quiet", "--collect", &format!("--unit={unit}")]);
+    // No --collect: a scope that ends in failure stays loaded so its Result
+    // (e.g. "oom-kill") can be read afterwards; reset_scope() unloads it.
+    cmd.args(["--scope", "--quiet", &format!("--unit={unit}")]);
     cmd.args(["-p", &format!("MemoryMax={}M", o.memory_mb), "-p", "MemorySwapMax=0"]);
     cmd.args(["-p", &format!("TasksMax={}", o.processes)]);
     if report.cgroup.controllers.iter().any(|c| c == "cpu") {
@@ -67,6 +69,10 @@ pub fn run(o: &Options) -> Result<Value, String> {
     };
     let duration = started.elapsed();
     kill_scope(&unit, user_manager);
+    if scope_result(&unit, user_manager).as_deref() == Some("oom-kill") {
+        oom_kills = oom_kills.max(1);
+    }
+    reset_scope(&unit, user_manager);
     let (stdout, stdout_cut) = out_reader.join().unwrap_or_default();
     let (stderr, stderr_cut) = err_reader.join().unwrap_or_default();
 
@@ -147,6 +153,30 @@ fn choose_backend(o: &Options, report: &Report) -> Result<&'static str, String> 
         ));
     }
     Ok(chosen)
+}
+
+/// systemd's verdict on the scope ("success", "oom-kill", "signal", ...).
+/// Catches an OOM kill that happened before the first memory.events poll.
+fn scope_result(unit: &str, user_manager: bool) -> Option<String> {
+    let mut cmd = Command::new("systemctl");
+    if user_manager {
+        cmd.arg("--user");
+    }
+    let out = cmd.args(["show", "-p", "Result", "--value", &format!("{unit}.scope")]).output().ok()?;
+    let value = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!value.is_empty()).then_some(value)
+}
+
+fn reset_scope(unit: &str, user_manager: bool) {
+    let mut cmd = Command::new("systemctl");
+    if user_manager {
+        cmd.arg("--user");
+    }
+    let _ = cmd
+        .args(["reset-failed", &format!("{unit}.scope")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 fn kill_scope(unit: &str, user_manager: bool) {
