@@ -1,0 +1,8 @@
+agent-sandbox
+
+This project contains code copied from Anthropic Sandbox Runtime
+(https://github.com/anthropics/sandbox-runtime), commit
+0bbebed0aa9a8e628dc4df8bc30293550a1988eb (2026-11-12), licensed under the
+Apache License, Version 2.0. See LICENSE.
+
+Files changed after the copy are listed in the git history of this repository.
