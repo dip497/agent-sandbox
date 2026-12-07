@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Escape tests for `agent-sandbox exec` on Linux.
 
-Usage: python3 -I scripts/escape_tests.py /path/to/agent-sandbox [--run-as <user>]
+Usage: python3 -I scripts/escape_tests.py /path/to/agent-sandbox [exec options...]
 
-With --run-as (needs root) commands run as that user and the chat folders are
-handed to it, as in production.
+Extra options (for example --run-as ft-sandbox, --backend bubblewrap,
+--bwrap ./bwrap) are passed to every `exec`. With --run-as (needs root) the
+chat folders are handed to that user, as in production.
 
 Each test runs one command in the sandbox and checks the wall held. Exit code
 0 when every test passes.
@@ -19,7 +20,8 @@ import tempfile
 import time
 
 BIN = sys.argv[1]
-RUN_AS = sys.argv[3] if len(sys.argv) == 4 and sys.argv[2] == "--run-as" else None
+EXTRA = sys.argv[2:]
+RUN_AS = EXTRA[EXTRA.index("--run-as") + 1] if "--run-as" in EXTRA else None
 ROOT = tempfile.mkdtemp(prefix="agent-sandbox-tests-")
 CHAT_A = os.path.join(ROOT, "chat-a")
 CHAT_B = os.path.join(ROOT, "chat-b")
@@ -43,8 +45,7 @@ results = []
 
 
 def sandbox(command, *flags, env=None):
-    run_as = ["--run-as", RUN_AS] if RUN_AS else []
-    argv = [BIN, "exec", "--dir", CHAT_A, *run_as, *flags, "--", *command]
+    argv = [BIN, "exec", "--dir", CHAT_A, *EXTRA, *flags, "--", *command]
     proc = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=120)
     if proc.returncode != 0:
         return {"error": proc.stderr.strip(), "exit_code": None, "stdout": "", "stderr": proc.stderr, "stopped": None}
@@ -66,8 +67,20 @@ def expect(name, ok, detail=""):
 
 def denied(r):
     text = (r.get("stdout", "") + r.get("stderr", "")).lower()
+    if "agent-sandbox:" in text or r.get("error"):
+        # The sandbox itself failed to start: that proves nothing about a wall.
+        return False
     return r.get("exit_code") not in (0, None) and any(
-        w in text for w in ("permission denied", "operation not permitted", "errno 1", "errno 13")
+        w in text
+        for w in (
+            "permission denied",
+            "operation not permitted",
+            "errno 1",
+            "errno 13",
+            # bubblewrap: what is outside is not there at all
+            "no such file or directory",
+            "no such process",
+        )
     )
 
 

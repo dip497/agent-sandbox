@@ -1,5 +1,13 @@
-//! Runs inside the resource scope: drops to the sandbox user, applies
-//! Landlock and seccomp, then replaces itself with the command.
+//! Runs inside the resource scope.
+//!
+//! Landlock backend: drops to the sandbox user, applies Landlock and seccomp,
+//! then replaces itself with the command.
+//!
+//! Bubblewrap backend, two stages: outside, drop to the sandbox user and
+//! replace itself with bwrap (new user, PID, network, IPC, UTS and cgroup
+//! namespaces; only system folders and the chat folder mounted); inside, this
+//! binary runs again (`--inside-bwrap`), adds Landlock and seccomp, and starts
+//! the command.
 
 use super::landlock::{self, Ruleset};
 use super::options::Options;
@@ -15,8 +23,13 @@ const SYSTEM_READ_EXECUTE: &[&str] = &["/usr", "/bin", "/sbin", "/lib", "/lib64"
 const SYSTEM_READ_FILES: &[&str] = &["/etc/ld.so.cache", "/etc/localtime", "/etc/alternatives"];
 const DEVICES_READ_WRITE: &[&str] = &["/dev/null", "/dev/zero", "/dev/urandom", "/dev/random"];
 const SCRATCH_DIR: &str = ".tmp";
+/// Where this binary is mounted inside the bubblewrap sandbox.
+const SELF_INSIDE: &str = "/run/agent-sandbox/agent-sandbox";
 
 pub fn run(o: &Options) -> io::Error {
+    if o.backend.as_deref() == Some("bubblewrap") && !o.inside_bwrap {
+        return start_bubblewrap(o);
+    }
     match prepare(o) {
         Ok(()) => {}
         Err(e) => return e,
@@ -35,7 +48,7 @@ pub fn run(o: &Options) -> io::Error {
     io::Error::last_os_error()
 }
 
-fn prepare(o: &Options) -> io::Result<()> {
+fn limits_and_user(o: &Options) -> io::Result<()> {
     unsafe { libc::setsid() };
     step("core-dump limit", set_limit(libc::RLIMIT_CORE as i32, 0))?;
     step("CPU-time limit", set_limit(libc::RLIMIT_CPU as i32, o.cpu_seconds))?;
@@ -43,11 +56,72 @@ fn prepare(o: &Options) -> io::Result<()> {
     if let Some(user) = &o.run_as {
         step("switching user", drop_to(user))?;
     }
-    if unsafe { libc::geteuid() } == 0 {
+    if unsafe { libc::geteuid() } == 0 && !o.inside_bwrap {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "refusing to run a command as root; pass --run-as"));
     }
-    let scratch = o.dir.join(SCRATCH_DIR);
-    let _ = std::fs::create_dir(&scratch);
+    let _ = std::fs::create_dir(o.dir.join(SCRATCH_DIR));
+    Ok(())
+}
+
+fn start_bubblewrap(o: &Options) -> io::Error {
+    if let Err(e) = limits_and_user(o) {
+        return e;
+    }
+    let Some(bwrap) = &o.bwrap else {
+        return io::Error::new(io::ErrorKind::NotFound, "no bwrap path");
+    };
+    let me = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    let mut args: Vec<String> = vec![
+        "--unshare-all".into(),
+        "--die-with-parent".into(),
+        "--new-session".into(),
+        "--cap-drop".into(),
+        "ALL".into(),
+        "--clearenv".into(),
+        "--dev".into(),
+        "/dev".into(),
+        "--proc".into(),
+        "/proc".into(),
+        "--tmpfs".into(),
+        "/tmp".into(),
+    ];
+    for p in SYSTEM_READ_EXECUTE.iter().chain(SYSTEM_READ_FILES) {
+        args.extend(["--ro-bind-try".into(), p.to_string(), p.to_string()]);
+    }
+    for p in &o.reads {
+        let p = p.display().to_string();
+        args.extend(["--ro-bind".into(), p.clone(), p]);
+    }
+    let dir = o.dir.display().to_string();
+    args.extend(["--bind".into(), dir.clone(), dir.clone(), "--chdir".into(), dir]);
+    args.extend(["--ro-bind".into(), me.display().to_string(), SELF_INSIDE.into()]);
+    let mut second = o.clone();
+    second.run_as = None;
+    second.inside_bwrap = true;
+    args.push("--".into());
+    args.push(SELF_INSIDE.into());
+    args.push("_inner".into());
+    args.extend(second.to_args());
+
+    let program = match CString::new(bwrap.as_os_str().as_bytes()) {
+        Ok(p) => p,
+        Err(_) => return io::Error::new(io::ErrorKind::InvalidInput, "bwrap path contains NUL"),
+    };
+    let argv: Vec<CString> = std::iter::once(program.clone())
+        .chain(args.iter().filter_map(|a| CString::new(a.as_bytes()).ok()))
+        .collect();
+    let mut argv_ptrs: Vec<*const libc::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
+    argv_ptrs.push(std::ptr::null());
+    let env_ptrs: [*const libc::c_char; 1] = [std::ptr::null()];
+    unsafe { libc::execve(program.as_ptr(), argv_ptrs.as_ptr(), env_ptrs.as_ptr()) };
+    step::<()>("starting bwrap", Err(io::Error::last_os_error())).unwrap_err()
+}
+
+fn prepare(o: &Options) -> io::Result<()> {
+    limits_and_user(o)?;
 
     let abi = super::check::landlock_abi();
     let rules = step("landlock ruleset", Ruleset::new(abi))?;

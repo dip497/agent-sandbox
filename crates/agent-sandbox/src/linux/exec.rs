@@ -17,18 +17,11 @@ const OUTPUT_READ_LIMIT: usize = 8 * 1024 * 1024;
 const POLL: Duration = Duration::from_millis(20);
 
 pub fn run(o: &Options) -> Result<Value, String> {
-    let report = Report::gather(None);
-    match report.backend() {
-        Backend::Refuse(reasons) => return Err(format!("this machine cannot confine commands: {}", reasons.join("; "))),
-        Backend::Landlock if o.run_as.is_none() && report.requires_run_as() => {
-            return Err(format!(
-                "Landlock ABI {} here cannot isolate signals on its own; run as root with --run-as <sandbox user> \
-                 so commands run under a different user",
-                report.landlock_abi
-            ))
-        }
-        Backend::Bubblewrap | Backend::Landlock => {}
-    }
+    let report = Report::gather(o.bwrap.as_deref());
+    let backend = choose_backend(o, &report)?;
+    let mut inner = o.clone();
+    inner.backend = Some(backend.to_string());
+    inner.bwrap = report.bwrap.path.clone();
     let user_manager = unsafe { libc::geteuid() } != 0;
     let unit = format!(
         "agent-sandbox-{}-{}",
@@ -47,7 +40,7 @@ pub fn run(o: &Options) -> Result<Value, String> {
     if report.cgroup.controllers.iter().any(|c| c == "cpu") {
         cmd.args(["-p", &format!("CPUQuota={}%", o.cpu_percent)]);
     }
-    cmd.arg("--").arg(&me).arg("_inner").args(o.to_args());
+    cmd.arg("--").arg(&me).arg("_inner").args(inner.to_args());
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
 
     let started = Instant::now();
@@ -57,7 +50,15 @@ pub fn run(o: &Options) -> Result<Value, String> {
 
     let deadline = started + Duration::from_secs(o.timeout_seconds);
     let mut timed_out = false;
+    let mut scope_cgroup: Option<std::path::PathBuf> = None;
+    let mut oom_kills = 0u64;
     let status = loop {
+        if scope_cgroup.is_none() {
+            scope_cgroup = cgroup_of(child.id(), &unit);
+        }
+        if let Some(cg) = &scope_cgroup {
+            oom_kills = oom_kills.max(oom_kill_count(cg));
+        }
         if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
             break s;
         }
@@ -74,19 +75,19 @@ pub fn run(o: &Options) -> Result<Value, String> {
     let (stderr, stderr_cut) = err_reader.join().unwrap_or_default();
 
     use std::os::unix::process::ExitStatusExt;
-    let signal = status.signal();
+    // bwrap is the command's parent inside the sandbox and reports a signal
+    // death as exit code 128 + signal.
+    let signal = status.signal().or_else(|| {
+        status.code().filter(|c| backend == "bubblewrap" && *c > 128 && *c < 160).map(|c| c - 128)
+    });
     let stopped = if timed_out {
         Value::text("timeout")
-    } else if signal == Some(libc::SIGKILL) {
+    } else if oom_kills > 0 || signal == Some(libc::SIGKILL) {
         Value::text("memory_limit")
     } else if signal == Some(libc::SIGXCPU) {
         Value::text("cpu_time_limit")
     } else {
         Value::Null
-    };
-    let backend = match report.backend() {
-        Backend::Bubblewrap => "bubblewrap",
-        _ => "landlock",
     };
     Ok(Value::Object(vec![
         ("exit_code", status.code().map(|c| Value::Int(c as i64)).unwrap_or(Value::Null)),
@@ -99,6 +100,57 @@ pub fn run(o: &Options) -> Result<Value, String> {
         ("stderr_truncated", Value::Bool(stderr_cut)),
         ("backend", Value::text(backend)),
     ]))
+}
+
+/// The scope's cgroup folder, once systemd-run has moved the process into it.
+fn cgroup_of(pid: u32, unit: &str) -> Option<std::path::PathBuf> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    let rel = text.lines().find_map(|l| l.strip_prefix("0::"))?;
+    rel.contains(unit).then(|| std::path::Path::new("/sys/fs/cgroup").join(rel.trim_start_matches('/')))
+}
+
+/// OOM kills recorded for the scope. Read while it runs: when the kernel kills
+/// a process at MemoryMax, systemd may stop the rest of the scope with SIGTERM
+/// (Ubuntu's default OOMPolicy for scopes), so the exit status alone does not
+/// say why the command ended.
+fn oom_kill_count(cgroup: &std::path::Path) -> u64 {
+    std::fs::read_to_string(cgroup.join("memory.events"))
+        .ok()
+        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("oom_kill ").and_then(|n| n.trim().parse().ok())))
+        .unwrap_or(0)
+}
+
+fn choose_backend(o: &Options, report: &Report) -> Result<&'static str, String> {
+    let bwrap_ready = report.bwrap.works.is_ok() && super::check::bwrap_new_enough(report.bwrap.version);
+    let landlock_ready = report.landlock_abi >= super::check::MIN_LANDLOCK_ABI_SEPARATE_USER;
+    if let Backend::Refuse(reasons) = report.backend() {
+        if o.backend.is_none() {
+            return Err(format!("this machine cannot confine commands: {}", reasons.join("; ")));
+        }
+    }
+    let chosen = match o.backend.as_deref() {
+        Some("bubblewrap") if !bwrap_ready => {
+            return Err(format!(
+                "bubblewrap is not usable here: {}",
+                report.bwrap.works.as_ref().err().cloned().unwrap_or_else(|| "older than 0.12.0".into())
+            ))
+        }
+        Some("bubblewrap") => "bubblewrap",
+        Some(_) if !landlock_ready => return Err("Landlock is not available on this kernel".into()),
+        Some(_) => "landlock",
+        None => match report.backend() {
+            Backend::Bubblewrap => "bubblewrap",
+            _ => "landlock",
+        },
+    };
+    if chosen == "landlock" && o.run_as.is_none() && report.requires_run_as() {
+        return Err(format!(
+            "Landlock ABI {} here cannot isolate signals on its own; run as root with --run-as <sandbox user> \
+             so commands run under a different user",
+            report.landlock_abi
+        ));
+    }
+    Ok(chosen)
 }
 
 fn kill_scope(unit: &str, user_manager: bool) {

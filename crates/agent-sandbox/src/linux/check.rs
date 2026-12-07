@@ -42,7 +42,7 @@ pub enum Backend {
 
 impl Report {
     pub fn gather(bwrap_override: Option<&Path>) -> Report {
-        let bwrap_path = bwrap_override.map(Path::to_path_buf).or_else(|| find_on_path("bwrap"));
+        let bwrap_path = bwrap_override.map(Path::to_path_buf).or_else(bundled_bwrap).or_else(|| find_on_path("bwrap"));
         let bwrap = BwrapStatus {
             version: bwrap_path.as_deref().and_then(bwrap_version),
             works: match bwrap_path.as_deref() {
@@ -100,8 +100,7 @@ impl Report {
 
     /// True when the Landlock backend must run commands as a separate user.
     pub fn requires_run_as(&self) -> bool {
-        matches!(self.backend(), Backend::Landlock)
-            && !(self.landlock_abi >= MIN_LANDLOCK_ABI && super::landlock::signals_scoped())
+        !(self.landlock_abi >= MIN_LANDLOCK_ABI && super::landlock::signals_scoped())
     }
 
     pub fn to_json(&self) -> Value {
@@ -131,7 +130,7 @@ impl Report {
             ("user_namespaces", result_json(&self.user_namespaces)),
             ("landlock_abi", Value::Int(self.landlock_abi)),
             ("landlock_signal_scoping", Value::Bool(self.landlock_abi >= MIN_LANDLOCK_ABI && super::landlock::signals_scoped())),
-            ("requires_run_as", Value::Bool(self.requires_run_as())),
+            ("landlock_requires_run_as", Value::Bool(self.requires_run_as())),
             ("seccomp", Value::Bool(self.seccomp)),
             (
                 "cgroup",
@@ -169,6 +168,17 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
         .split(':')
         .map(|dir| Path::new(dir).join(name))
         .find(|p| p.is_file())
+}
+
+/// A `bwrap` shipped next to this binary wins over the distribution's.
+fn bundled_bwrap() -> Option<PathBuf> {
+    let me = std::env::current_exe().ok()?;
+    let candidate = me.parent()?.join("bwrap");
+    candidate.is_file().then_some(candidate)
+}
+
+pub fn bwrap_new_enough(version: Option<(u32, u32, u32)>) -> bool {
+    version.map(|v| v >= MIN_BWRAP).unwrap_or(false)
 }
 
 fn bwrap_version(path: &Path) -> Option<(u32, u32, u32)> {

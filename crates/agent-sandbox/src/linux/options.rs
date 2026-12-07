@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+#[derive(Clone)]
 pub struct Options {
     pub dir: PathBuf,
     pub reads: Vec<PathBuf>,
@@ -12,12 +13,18 @@ pub struct Options {
     pub timeout_seconds: u64,
     pub max_file_mb: u64,
     pub command: Vec<String>,
+    /// `landlock` or `bubblewrap`; chosen by `check` when not given.
+    pub backend: Option<String>,
+    pub bwrap: Option<PathBuf>,
+    /// Internal: set on the second stage, already inside bubblewrap.
+    pub inside_bwrap: bool,
 }
 
 pub const USAGE: &str = "  agent-sandbox exec --dir <folder> [--read <path>]... [--env KEY=VALUE]...
                     [--run-as <user>] [--memory-mb 1024] [--processes 64]
                     [--cpu-seconds 120] [--cpu-percent 100] [--timeout-seconds 120]
-                    [--max-file-mb 100] -- <command> [args...]";
+                    [--max-file-mb 100] [--backend landlock|bubblewrap] [--bwrap <path>]
+                    -- <command> [args...]";
 
 impl Options {
     pub fn parse(args: &[String]) -> Result<Options, String> {
@@ -33,6 +40,9 @@ impl Options {
             timeout_seconds: 120,
             max_file_mb: 100,
             command: Vec::new(),
+            backend: None,
+            bwrap: None,
+            inside_bwrap: false,
         };
         let mut i = 0;
         while i < args.len() {
@@ -40,6 +50,11 @@ impl Options {
             if flag == "--" {
                 o.command = args[i + 1..].to_vec();
                 break;
+            }
+            if flag == "--inside-bwrap" {
+                o.inside_bwrap = true;
+                i += 1;
+                continue;
             }
             let value = args.get(i + 1).ok_or_else(|| format!("{flag} needs a value"))?;
             match flag {
@@ -56,6 +71,11 @@ impl Options {
                 "--cpu-percent" => o.cpu_percent = number(flag, value)?,
                 "--timeout-seconds" => o.timeout_seconds = number(flag, value)?,
                 "--max-file-mb" => o.max_file_mb = number(flag, value)?,
+                "--backend" => match value.as_str() {
+                    "landlock" | "bubblewrap" => o.backend = Some(value.clone()),
+                    _ => return Err("--backend takes landlock or bubblewrap".into()),
+                },
+                "--bwrap" => o.bwrap = Some(PathBuf::from(value)),
                 _ => return Err(format!("unknown option {flag}")),
             }
             i += 2;
@@ -94,6 +114,15 @@ impl Options {
             ("--max-file-mb", self.max_file_mb),
         ] {
             a.extend([flag.to_string(), n.to_string()]);
+        }
+        if let Some(b) = &self.backend {
+            a.extend(["--backend".to_string(), b.clone()]);
+        }
+        if let Some(p) = &self.bwrap {
+            a.extend(["--bwrap".to_string(), p.display().to_string()]);
+        }
+        if self.inside_bwrap {
+            a.push("--inside-bwrap".to_string());
         }
         a.push("--".to_string());
         a.extend(self.command.iter().cloned());
