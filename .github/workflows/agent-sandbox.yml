@@ -1,0 +1,66 @@
+name: agent-sandbox
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.backend }}, root + --run-as)
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [bubblewrap, landlock]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup target add x86_64-unknown-linux-musl
+      - uses: astral-sh/setup-uv@v6
+      - name: Build agent-sandbox
+        run: cargo build --release -p agent-sandbox --target x86_64-unknown-linux-musl
+      - name: Unit tests
+        run: cargo test -p agent-sandbox
+      - name: Build bwrap and the Python bundle
+        run: |
+          scripts/build-bwrap.sh dist
+          scripts/build-python.sh dist
+      - name: Install like production
+        run: |
+          sudo install -d -m 0755 /usr/local/lib/agent-sandbox
+          sudo install -m 0755 target/x86_64-unknown-linux-musl/release/agent-sandbox dist/bwrap /usr/local/lib/agent-sandbox/
+          sudo cp -a dist/python /usr/local/lib/agent-sandbox/python
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin ft-sandbox
+          sed "s#@BWRAP_PATH@#/usr/local/lib/agent-sandbox/bwrap#" packaging/apparmor/agent-sandbox-bwrap | sudo tee /etc/apparmor.d/agent-sandbox-bwrap >/dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/agent-sandbox-bwrap
+      - name: check
+        run: sudo /usr/local/lib/agent-sandbox/agent-sandbox check | python3 -m json.tool
+      - name: Escape tests
+        run: sudo python3 -I scripts/escape_tests.py /usr/local/lib/agent-sandbox/agent-sandbox --backend ${{ matrix.backend }} --run-as ft-sandbox
+      - name: File tests
+        run: sudo python3 -I scripts/python_tests.py /usr/local/lib/agent-sandbox/agent-sandbox /usr/local/lib/agent-sandbox/python --backend ${{ matrix.backend }} --run-as ft-sandbox
+
+  windows:
+    name: Windows Server (${{ matrix.os }}, srt-win)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build agent-sandbox
+        run: cargo build --release -p agent-sandbox
+      - name: Unit tests (srt-win)
+        run: cargo test --manifest-path vendor/srt-win-src/Cargo.toml --lib
+      - name: Install the sandbox user and network filter
+        run: target\release\agent-sandbox.exe --srt-win install
+      - name: check
+        run: target\release\agent-sandbox.exe check
+        continue-on-error: true
+      - name: Windows tests
+        run: python -I scripts/windows_tests.py target\release\agent-sandbox.exe
