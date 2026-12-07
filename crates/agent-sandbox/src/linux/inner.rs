@@ -19,8 +19,11 @@ use std::path::Path;
 
 /// Programs and libraries a command may read and run. Missing paths are skipped.
 const SYSTEM_READ_EXECUTE: &[&str] = &["/usr", "/bin", "/sbin", "/lib", "/lib64"];
-/// Single files a dynamically linked program needs at start-up.
-const SYSTEM_READ_FILES: &[&str] = &["/etc/ld.so.cache", "/etc/localtime", "/etc/alternatives"];
+/// Files a program needs at start-up and public, non-secret system tables:
+/// Python's mimetypes reads /etc/mime.types whenever it exists (and fails if it
+/// cannot), fontconfig reads /etc/fonts.
+const SYSTEM_READ_FILES: &[&str] =
+    &["/etc/ld.so.cache", "/etc/localtime", "/etc/alternatives", "/etc/mime.types", "/etc/fonts"];
 const DEVICES_READ_WRITE: &[&str] = &["/dev/null", "/dev/zero", "/dev/urandom", "/dev/random"];
 const SCRATCH_DIR: &str = ".tmp";
 /// Where this binary is mounted inside the bubblewrap sandbox.
