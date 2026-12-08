@@ -141,7 +141,9 @@ residuals = report.get("residuals", ["no report"])
 for name, key, what in (("anonymous-egress", "anonymous_probe", "internet"),
                         ("anonymous-loopback", "anonymous_loopback_probe", "loopback"),
                         ("deny-only-user-sid", "deny_only_probe", "loopback")):
-    expect(f"cannot reach {what} by impersonation ({name})", bool(report) and name not in residuals,
+    # Only "blocked" proves the wall: "refused" means the packet got through to a
+    # closed port, and "error" means the token shape could not be set up.
+    expect(f"cannot reach {what} by impersonation ({name})", report.get(key) == "blocked" and name not in residuals,
            report.get(key, residuals), known_gap=True)
 
 os.environ["SECRET_TOKEN"] = "leak-me"
