@@ -72,13 +72,12 @@ Windows uses `srt-win` from Anthropic's sandbox-runtime, copied into `vendor/srt
 - a WFP network filter keyed on that user;
 - a Job Object for RAM, process count, CPU time and CPU share.
 
-Setup (administrator): `agent-sandbox --srt-win install`, then grant `srt-sandbox` modify rights on each chat folder. Chat folders must be outside user profiles.
+Setup (administrator): `agent-sandbox --srt-win install --proxy-port-range 1-1`, then grant `srt-sandbox` modify rights on each chat folder. Chat folders must be outside user profiles. `--proxy-port-range 1-1` matters: by default srt-win lets the sandbox user reach loopback ports 60080–60089 (meant for its own proxy, which agent-sandbox does not run).
 
 `exec --backend srt-win` works. `check` refuses on purpose until the following are tested:
 
 - impersonation bypasses of the network filter (anonymous token, deny-only token): `scripts/windows_tests.py` probes these as known gaps;
 - an AppContainer layer, if those probes get through;
-- the loopback ports 60080–60089, which srt-win permits for its own proxy;
 - `stopped: "memory_limit"`, which is not reported on Windows yet.
 
 ## Bundled Python
@@ -97,7 +96,7 @@ sudo python3 -I scripts/python_tests.py <binary> dist/python --backend bubblewra
 
 # Windows (administrator)
 cargo build --release -p agent-sandbox
-target\release\agent-sandbox.exe --srt-win install
+target\release\agent-sandbox.exe --srt-win install --proxy-port-range 1-1
 python -I scripts\windows_tests.py target\release\agent-sandbox.exe
 ```
 

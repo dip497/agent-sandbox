@@ -58,7 +58,7 @@ jobs:
       - name: Unit tests (srt-win)
         run: cargo test --manifest-path vendor/srt-win-src/Cargo.toml --lib
       - name: Install the sandbox user and network filter
-        run: target\release\agent-sandbox.exe --srt-win install
+        run: target\release\agent-sandbox.exe --srt-win install --proxy-port-range 1-1
       - name: check
         run: target\release\agent-sandbox.exe check
         continue-on-error: true

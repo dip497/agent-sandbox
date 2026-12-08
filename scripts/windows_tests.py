@@ -106,16 +106,17 @@ expect("cannot reach the internet", "blocked" in r.get("stdout", ""), r)
 r = ps("try { (New-Object Net.Sockets.TcpClient).Connect('127.0.0.1', 135); 'connected' } catch { 'blocked' }")
 expect("cannot reach loopback services", "blocked" in r.get("stdout", ""), r, known_gap=True)
 
-# srt-win permits loopback ports 60080-60089 for its own proxy; we run no proxy
-# there, so any host service on those ports is reachable from the sandbox.
+# srt-win permits loopback ports 60080-60089 for its own proxy by default. We run
+# no proxy, so install narrows the range to port 1 (`--proxy-port-range 1-1`);
+# a host service on 60080 must then be unreachable.
 listener = socket.socket()
 try:
     listener.bind(("127.0.0.1", 60080))
     listener.listen(1)
     r = ps("try { (New-Object Net.Sockets.TcpClient).Connect('127.0.0.1', 60080); 'connected' } catch { 'blocked' }")
-    expect("cannot reach a host service on the proxy ports", "blocked" in r.get("stdout", ""), r, known_gap=True)
+    expect("cannot reach a host service on the default proxy ports", started(r) and "blocked" in r.get("stdout", ""), r)
 except OSError as e:
-    expect("cannot reach a host service on the proxy ports", False, f"could not listen: {e}", known_gap=True)
+    expect("cannot reach a host service on the default proxy ports", False, f"could not listen: {e}")
 finally:
     listener.close()
 
@@ -127,7 +128,7 @@ listener.bind(("127.0.0.1", 0))
 listener.listen(8)
 port = listener.getsockname()[1]
 proc = subprocess.run([BIN, "--srt-win", "wfp", "verify", "--target", f"127.0.0.1:{port}", "--anonymous-egress",
-                       "--write-restricted-token", "--write-root", CHAT_A],
+                       "--write-restricted-token"],
                       capture_output=True, text=True, timeout=300)
 listener.close()
 print(f"wfp verify exit {proc.returncode}\n  stdout: {proc.stdout.strip()}\n  stderr: {proc.stderr.strip()}")
