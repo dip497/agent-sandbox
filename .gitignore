@@ -11,3 +11,4 @@ vendor/java-proxy-agent/srt-proxy-agent.jar
 
 # Rust build output (agent-sandbox crate)
 /target/
+__pycache__/
