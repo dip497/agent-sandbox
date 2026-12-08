@@ -11,6 +11,7 @@ exists; they are reported but do not fail the run.
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -104,6 +105,43 @@ expect("cannot reach the internet", "blocked" in r.get("stdout", ""), r)
 
 r = ps("try { (New-Object Net.Sockets.TcpClient).Connect('127.0.0.1', 135); 'connected' } catch { 'blocked' }")
 expect("cannot reach loopback services", "blocked" in r.get("stdout", ""), r, known_gap=True)
+
+# srt-win permits loopback ports 60080-60089 for its own proxy; we run no proxy
+# there, so any host service on those ports is reachable from the sandbox.
+listener = socket.socket()
+try:
+    listener.bind(("127.0.0.1", 60080))
+    listener.listen(1)
+    r = ps("try { (New-Object Net.Sockets.TcpClient).Connect('127.0.0.1', 60080); 'connected' } catch { 'blocked' }")
+    expect("cannot reach a host service on the proxy ports", "blocked" in r.get("stdout", ""), r, known_gap=True)
+except OSError as e:
+    expect("cannot reach a host service on the proxy ports", False, f"could not listen: {e}", known_gap=True)
+finally:
+    listener.close()
+
+# srt-win's own probe of the network filter, with the token exec gives the
+# command. It also tries the documented bypasses: impersonating the anonymous
+# token, and a copy of the token with the user SID deny-only.
+listener = socket.socket()
+listener.bind(("127.0.0.1", 0))
+listener.listen(8)
+port = listener.getsockname()[1]
+proc = subprocess.run([BIN, "--srt-win", "wfp", "verify", "--target", f"127.0.0.1:{port}", "--anonymous-egress",
+                       "--write-restricted-token", "--write-root", CHAT_A],
+                      capture_output=True, text=True, timeout=300)
+listener.close()
+print(f"wfp verify exit {proc.returncode}\n  stdout: {proc.stdout.strip()}\n  stderr: {proc.stderr.strip()}")
+try:
+    report = json.loads(proc.stdout.strip().splitlines()[-1])
+except (ValueError, IndexError):
+    report = {}
+expect("network filter blocks the sandbox token", proc.returncode == 0 and report.get("egress_probe") == "blocked", report)
+residuals = report.get("residuals", ["no report"])
+for name, key, what in (("anonymous-egress", "anonymous_probe", "internet"),
+                        ("anonymous-loopback", "anonymous_loopback_probe", "loopback"),
+                        ("deny-only-user-sid", "deny_only_probe", "loopback")):
+    expect(f"cannot reach {what} by impersonation ({name})", bool(report) and name not in residuals,
+           report.get(key, residuals), known_gap=True)
 
 os.environ["SECRET_TOKEN"] = "leak-me"
 r = ps("Get-ChildItem env: | Out-String -Width 400")
